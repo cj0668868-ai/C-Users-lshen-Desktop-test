@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Connect 4 — Strong Impossible AI</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root{
+    --bg:#121216; --panel:#0b1220; --accent:#ff6b6b;
+    --accent-2:#ffd166; --white:#eef2f7; --win-glow:0 0 18px rgba(255,215,0,0.95);
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:var(--white);font-family:Inter, Arial;}
+  .wrap{max-width:960px;margin:18px auto;padding:18px;}
+  header{display:flex;gap:12px;align-items:center;justify-content:space-between}
+  h1{margin:0;font-size:20px}
+  .controls{display:flex;gap:8px;align-items:center}
+  select,button{padding:8px 12px;border-radius:8px;border:none;background:#12202b;color:var(--white);cursor:pointer}
+  button.primary{background:var(--accent);color:#111;font-weight:600}
+  .board-and-info{display:flex;gap:18px;margin-top:16px}
+  .board{background:#05202f;padding:10px;border-radius:12px;display:grid;grid-template-rows:repeat(6,64px);grid-template-columns:repeat(7,64px);gap:6px}
+  .cell{width:64px;height:64px;border-radius:50%;background:#0b2b3a;display:flex;align-items:center;justify-content:center;box-shadow:inset 0 -6px 12px rgba(0,0,0,0.6);cursor:pointer;transition:transform .06s}
+  .cell:hover{transform:translateY(-4px)}
+  .disc{width:58px;height:58px;border-radius:50%;background:transparent;box-shadow:inset 0 -6px 12px rgba(0,0,0,0.6)}
+  .disc.red{background:#ff6b6b}
+  .disc.yellow{background:#ffd166}
+  .disc.win{box-shadow: var(--win-glow); transform: scale(1.06);}
+  .info{flex:1;min-width:260px;background:var(--panel);padding:14px;border-radius:12px}
+  .status{font-size:17px;margin-bottom:8px}
+  .log{height:200px;overflow:auto;background:#08121a;padding:10px;border-radius:8px;font-size:13px}
+  .buttons{display:flex;gap:8px;margin-top:10px}
+  .small{font-size:13px;padding:6px 8px}
+  .score{display:flex;gap:12px;margin-top:12px}
+  .score div{background:#081a20;padding:8px;border-radius:8px}
+  footer{margin-top:14px;color:#9aa6b2;font-size:13px}
+  @media (max-width:720px){
+    .board{transform:scale(.76);transform-origin:left top}
+    .board-and-info{flex-direction:column}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Connect 4 — Strong AI</h1>
+    <div class="controls">
+      <label style="font-size:14px;margin-right:6px">Difficulty</label>
+      <select id="difficultySelect" title="Choose difficulty">
+        <option value="easy">Easy (Random)</option>
+        <option value="medium">Medium (Depth 3)</option>
+        <option value="hard">Hard (Depth 6)</option>
+        <option value="extreme">Extreme (Depth 8)</option>
+        <option value="impossible">Impossible</option>
+      </select>
+      <button id="newGameBtn" class="primary" title="Start a new game">New Game</button>
+    </div>
+  </header>
+
+  <div class="board-and-info">
+    <div id="board" class="board" aria-label="Connect 4 board"></div>
+    <div class="info">
+      <div class="status" id="status">Starting...</div>
+      <div class="buttons">
+        <button id="undoBtn" class="small">Undo</button>
+        <button id="hintBtn" class="small">Hint</button>
+      </div>
+      <div style="margin-top:12px">
+        <strong>Game log</strong>
+        <div class="log" id="log"></div>
+      </div>
+      <div class="score">
+        <div>Player (Red): <span id="playerWins">0</span></div>
+        <div>AI (Yellow): <span id="aiWins">0</span></div>
+        <div>Draws: <span id="draws">0</span></div>
+      </div>
+      <div style="margin-top:12px;font-size:13px;color:#9aa6b2">
+        Player always goes first (Red). Click a column to drop a disc. Difficulty change auto-starts a new game.
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    AI powered by alpha-beta negamax, threat detection, forks, iterative deepening.
+  </footer>
+</div>
+
+<script>
+/* ---------- Config ---------- */
+const COLS=7, ROWS=6;
+const EMPTY=0, PLAYER=1, AI=2;
+const DIFFICULTY_SETTINGS={
+  easy:{type:'random'},
+  medium:{type:'minimax',depth:3},
+  hard:{type:'minimax',depth:6},
+  extreme:{type:'minimax',depth:8},
+  impossible:{type:'iterative',timeLimitMs:4000}
+};
+
+/* ---------- State ---------- */
+let board=[], currentPlayer=PLAYER, gameOver=true, moveHistory=[], winningLine=[];
+let playerScore=0, aiScore=0, draws=0;
+
+/* ---------- UI ---------- */
+const boardEl=document.getElementById('board');
+const statusEl=document.getElementById('status');
+const logEl=document.getElementById('log');
+const difficultySelect=document.getElementById('difficultySelect');
+const newGameBtn=document.getElementById('newGameBtn');
+const undoBtn=document.getElementById('undoBtn');
+const hintBtn=document.getElementById('hintBtn');
+const playerWinsEl=document.getElementById('playerWins');
+const aiWinsEl=document.getElementById('aiWins');
+const drawsEl=document.getElementById('draws');
+
+/* ---------- Helpers ---------- */
+function logMsg(msg){ const p=document.createElement('div'); p.textContent=`${new Date().toLocaleTimeString()}: ${msg}`; logEl.prepend(p);}
+function setStatus(txt){ statusEl.textContent=txt;}
+function initBoard(){ board=Array.from({length:ROWS}, ()=>Array(COLS).fill(EMPTY)); moveHistory=[]; winningLine=[]; renderBoard(); }
+function renderBoard(){
+  boardEl.innerHTML='';
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const cell=document.createElement('div'); cell.className='cell'; cell.dataset.col=c; cell.dataset.row=r;
+      cell.addEventListener('click',()=>onColumnClick(c));
+      const disc=document.createElement('div'); disc.className='disc';
+      if(board[r][c]===PLAYER) disc.classList.add('red');
+      if(board[r][c]===AI) disc.classList.add('yellow');
+      if(winningLine.some(p=>p.r===r && p.c===c)) disc.classList.add('win');
+      cell.appendChild(disc); boardEl.appendChild(cell);
+    }
+  }
+}
+function isColumnFull(col){return board[0][col]!==EMPTY;}
+function getDropRow(col){for(let r=ROWS-1;r>=0;r--) if(board[r][col]===EMPTY) return r; return -1;}
+function applyMove(col,player){const row=getDropRow(col); if(row===-1) return false; board[row][col]=player; moveHistory.push({col,row,player}); return true;}
+function undoMove(){ if(moveHistory.length===0) return false; const last=moveHistory.pop(); board[last.row][last.col]=EMPTY; return true;}
+function boardIsFull(){for(let c=0;c<COLS;c++) if(!isColumnFull(c)) return false; return true;}
+
+/* ---------- Win detection ---------- */
+function findWinningLineFor(player){
+  // horizontal
+  for(let r=0;r<ROWS;r++){ for(let c=0;c<COLS-3;c++) if(board[r][c]===player && board[r][c+1]===player && board[r][c+2]===player && board[r][c+3]===player) return [{r,c},{r,c:c+1},{r,c:c+2},{r,c:c+3}].map(x=>({r:x.r,c:x.c})); }
+  // vertical
+  for(let c=0;c<COLS;c++){ for(let r=0;r<ROWS-3;r++) if(board[r][c]===player && board[r+1][c]===player && board[r+2][c]===player && board[r+3][c]===player) return [{r,c},{r:r+1,c},{r:r+2,c},{r:r+3,c}]; }
+  // diagonal down-right
+  for(let r=0;r<ROWS-3;r++){ for(let c=0;c<COLS-3;c++) if(board[r][c]===player && board[r+1][c+1]===player && board[r+2][c+2]===player && board[r+3][c+3]===player) return [{r,c},{r:r+1,c:c+1},{r:r+2,c:c+2},{r:r+3,c:c+3}]; }
+  // diagonal up-right
+  for(let r=3;r<ROWS;r++){ for(let c=0;c<COLS-3;c++) if(board[r][c]===player && board[r-1][c+1]===player && board[r-2][c+2]===player && board[r-3][c+3]===player) return [{r,c},{r:r-1,c:c+1},{r:r-2,c:c+2},{r:r-3,c:c+3}]; }
+  return null;
+}
+
+/* ---------- Evaluation function ---------- */
+function evaluateFor(player){
+  const opponent=(player===AI)?PLAYER:AI;
+  let score=0;
+  const center=Math.floor(COLS/2);
+  for(let r=0;r<ROWS;r++) if(board[r][center]===player) score+=6;
+  function evalWindow(win){
+    let p=0,o=0,e=0;
+    for(const v of win){ if(v===player) p++; else if(v===opponent) o++; else e++; }
+    if(p===4) return 1000000;
+    if(p===3 && e===1) return 500;
+    if(p===2 && e===2) return 50;
+    if(o===3 && e===1) return -700;
+    if(o===2 && e===2) return -50;
+    return 0;
+  }
+  // horizontal
+  for(let r=0;r<ROWS;r++){for(let c=0;c<COLS-3;c++){score+=evalWindow([board[r][c],board[r][c+1],board[r][c+2],board[r][c+3]]);}}
+  // vertical
+  for(let c=0;c<COLS;c++){for(let r=0;r<ROWS-3;r++){score+=evalWindow([board[r][c],board[r+1][c],board[r+2][c],board[r+3][c]]);}}
+  // diag down-right
+  for(let r=0;r<ROWS-3;r++){for(let c=0;c<COLS-3;c++){score+=evalWindow([board[r][c],board[r+1][c+1],board[r+2][c+2],board[r+3][c+3]]);}}
+  // diag up-right
+  for(let r=3;r<ROWS;r++){for(let c=0;c<COLS-3;c++){score+=evalWindow([board[r][c],board[r-1][c+1],board[r-2][c+2],board[r-3][c+3]]);}}
+  return score;
+}
+
+/* ---------- Legal moves ---------- */
+function legalMoves(){ const order=[]; const center=Math.floor(COLS/2); order.push(center); for(let i=1;i<COLS;i++){ if(center+i<COLS) order.push(center+i); if(center-i>=0) order.push(center-i);} return order.filter(c=>!isColumnFull(c));}
+
+/* ---------- Immediate threat detection ---------- */
+function findWinningMove(player){
+  for(const col of legalMoves()){
+    const row=getDropRow(col);
+    board[row][col]=player;
+    if(findWinningLineFor(player)){ board[row][col]=EMPTY; return col; }
+    board[row][col]=EMPTY;
+  }
+  return null;
+}
+
+/* ---------- Negamax w/ alpha-beta ---------- */
+function negamax(depth, alpha, beta, isAIsTurn, startTime, timeLimitMs){
+  if(findWinningLineFor(AI)) return {score:1e6};
+  if(findWinningLineFor(PLAYER)) return {score:-1e6};
+  if(boardIsFull()) return {score:0};
+  if(depth===0 || (timeLimitMs && (Date.now()-startTime)>timeLimitMs)) return {score:evaluateFor(AI)};
+  
+  let bestScore=-Infinity, bestCol=null;
+  for(const col of legalMoves()){
+    const row=getDropRow(col);
+    board[row][col]=isAIsTurn?AI:PLAYER;
+    const result=negamax(depth-1,-beta,-alpha,!isAIsTurn,startTime,timeLimitMs);
+    const score=-result.score;
+    board[row][col]=EMPTY;
+    if(score>bestScore){ bestScore=score; bestCol=col; }
+    alpha=Math.max(alpha,score);
+    if(alpha>=beta) break;
+  }
+  return {score:bestScore,col:bestCol};
+}
+
+/* ---------- Iterative deepening ---------- */
+function findBestMoveIterative(timeLimitMs){
+  const startTime=Date.now();
+  let bestCol=null, depth=1;
+  while(Date.now()-startTime<timeLimitMs){
+    const res=negamax(depth,-Infinity,Infinity,true,startTime,timeLimitMs);
+    if(Date.now()-startTime>=timeLimitMs) break;
+    if(res.col!==null) bestCol=res.col;
+    depth++;
+  }
+  return bestCol;
+}
+
+/* ---------- AI Move ---------- */
+function aiMove(){
+  if(gameOver) return;
+  let col=null;
+  const diff=DIFFICULTY_SETTINGS[difficultySelect.value];
+  if(diff.type==='random'){ const moves=legalMoves(); col=moves[Math.floor(Math.random()*moves.length)]; }
+  else{
+    col=findWinningMove(AI);
+    if(col===null) col=findWinningMove(PLAYER);
+    if(col===null){
+      if(diff.type==='minimax'){ col=negamax(diff.depth,-Infinity,Infinity,true,Date.now(),0).col; }
+      else{ col=findBestMoveIterative(diff.timeLimitMs); }
+    }
+  }
+  applyMove(col,AI);
+  renderBoard();
+  checkGameOver();
+  currentPlayer=PLAYER;
+  setStatus("Your turn (Red).");
+}
+
+/* ---------- Check game over ---------- */
+function checkGameOver(){
+  const win=findWinningLineFor(currentPlayer);
+  if(win){ gameOver=true; winningLine=win; renderBoard(); setStatus((currentPlayer===PLAYER?"You":"AI")+" win!"); if(currentPlayer===PLAYER) playerScore++; else aiScore++; updateScore(); logMsg((currentPlayer===PLAYER?"Player":"AI")+" wins!"); return true; }
+  if(boardIsFull()){ gameOver=true; setStatus("Draw!"); draws++; updateScore(); logMsg("Draw game."); return true; }
+  return false;
+}
+
+/* ---------- Updates ---------- */
+function updateScore(){ playerWinsEl.textContent=playerScore; aiWinsEl.textContent=aiScore; drawsEl.textContent=draws; }
+
+/* ---------- Click handlers ---------- */
+function onColumnClick(col){
+  if(gameOver || currentPlayer!==PLAYER) return;
+  if(!applyMove(col,PLAYER)) return;
+  renderBoard();
+  if(checkGameOver()) return;
+  currentPlayer=AI;
+  setStatus("AI is thinking...");
+  setTimeout(aiMove,50);
+}
+
+/* ---------- Button handlers ---------- */
+newGameBtn.onclick=()=>{gameOver=false; currentPlayer=PLAYER; initBoard(); setStatus("Your turn (Red).");};
+difficultySelect.onchange=newGameBtn.onclick;
+undoBtn.onclick=()=>{ if(undoMove()) currentPlayer=(currentPlayer===PLAYER)?AI:PLAYER; renderBoard(); setStatus("Undo move.");};
+hintBtn.onclick=()=>{ if(gameOver) return; let col=findWinningMove(AI)||negamax(4,-Infinity,Infinity,true,Date.now(),0).col; alert("Suggested move: "+col); };
+
+/* ---------- Init ---------- */
+newGameBtn.click();
+</script>
+</body>
+</html>
